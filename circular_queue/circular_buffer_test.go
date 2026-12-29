@@ -1,6 +1,7 @@
 package circular_queue
 
 import (
+	"bytes"
 	"github.com/stretchr/testify/assert"
 	"log"
 	"os"
@@ -100,10 +101,11 @@ func TestAdditionalSpaceForFragmentedData(t *testing.T) {
 	q.Enqueue(blob('d', 40)) // 44 bytes needed but not available in contiguous space
 
 	assert.Equal(t, 200, q.Capacity())
-	assert.Equal(t, blob('c', 30), pop(q))
-	assert.Equal(t, blob(0, 36), pop(q))
+	assert.Equal(t, 3, q.Size())
 	assert.Equal(t, blob('b', 10), pop(q))
+	assert.Equal(t, blob('c', 30), pop(q))
 	assert.Equal(t, blob('d', 40), pop(q))
+	assert.Equal(t, 0, q.Size())
 
 }
 
@@ -118,6 +120,129 @@ func TestMaxLimitReached(t *testing.T) {
 	assert.Error(t, err)
 	assert.EqualError(t, err, "queue is full, max limit of 50 reached")
 	assert.Equal(t, 50, cap)
+}
+
+func TestGrowUpToMaxCapacity(t *testing.T) {
+	t.Parallel()
+	q := NewByteStorageQueue(60, 100, logger)
+	_, err := q.Enqueue(blob('a', 70))
+	assert.NoError(t, err)
+	assert.Equal(t, 100, q.Capacity())
+	assert.Equal(t, blob('a', 70), pop(q))
+}
+
+func TestWrappedQueueAtMaxCapacityIsFull(t *testing.T) {
+	t.Parallel()
+	q := NewByteStorageQueue(100, 100, logger)
+	q.Enqueue(blob('a', 60))
+	q.Enqueue(blob('b', 10))
+	q.Dequeue()
+	q.Enqueue(blob('c', 20)) // wraps to the front
+
+	_, err := q.Enqueue(blob('d', 10))
+	assert.Error(t, err)
+	assert.Equal(t, 2, q.Size())
+}
+
+// wrappedQueue holds b at index 75 (older) and c at index 1 (newer)
+func wrappedQueue(maxCapacity int) *ByteStorageQueue {
+	q := NewByteStorageQueue(100, maxCapacity, logger)
+	q.Enqueue(blob('a', 70))
+	q.Enqueue(blob('b', 10))
+	q.Dequeue()
+	q.Enqueue(blob('c', 30))
+	return q
+}
+
+func TestGrowWrappedQueueReportsNewPositions(t *testing.T) {
+	t.Parallel()
+	q := wrappedQueue(0)
+	var moved []int
+	q.OnRelocate = func(newPos func(int) int) {
+		moved = append(moved, newPos(75), newPos(1))
+	}
+
+	d, err := q.Enqueue(blob('d', 40))
+	assert.NoError(t, err)
+	assert.Equal(t, []int{1, 15}, moved)
+	assert.Equal(t, 49, d)
+	for idx, want := range map[int][]byte{1: blob('b', 10), 15: blob('c', 30), d: blob('d', 40)} {
+		got, err := q.Get(idx)
+		assert.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+}
+
+func TestGrowContiguousQueueKeepsPositions(t *testing.T) {
+	t.Parallel()
+	for _, capacity := range []int{0, 10} {
+		q := NewByteStorageQueue(capacity, 0, logger)
+		q.OnRelocate = func(func(int) int) { t.Error("nothing should move") }
+		first, _ := q.Enqueue(blob('a', 5))
+		q.Enqueue(blob('b', 50))
+		got, err := q.Get(first)
+		assert.NoError(t, err)
+		assert.Equal(t, blob('a', 5), got)
+	}
+}
+
+func TestGrowWrappedQueueUpToMaxCapacity(t *testing.T) {
+	t.Parallel()
+	q := wrappedQueue(130)
+	d, err := q.Enqueue(blob('d', 77))
+	assert.NoError(t, err)
+	assert.Equal(t, 49, d)
+	assert.Equal(t, 130, q.Capacity())
+
+	q = wrappedQueue(130)
+	_, err = q.Enqueue(blob('d', 78))
+	assert.Error(t, err)
+	assert.Equal(t, 100, q.Capacity())
+	assert.Equal(t, blob('b', 10), pop(q))
+	assert.Equal(t, blob('c', 30), pop(q))
+}
+
+func TestRepeatedWrapAndGrow(t *testing.T) {
+	t.Parallel()
+	type item struct {
+		idx  int
+		data []byte
+	}
+	q := NewByteStorageQueue(256, 0, logger)
+	var model []item
+	relocations := 0
+	q.OnRelocate = func(newPos func(int) int) {
+		relocations++
+		for i := range model {
+			model[i].idx = newPos(model[i].idx)
+		}
+	}
+
+	for i := 0; relocations < 5; i++ {
+		if i >= 10000 {
+			t.Fatalf("only %d relocations", relocations)
+		}
+		data := blob(byte(i%251), 4+i%17)
+		idx, err := q.Enqueue(data)
+		assert.NoError(t, err)
+		model = append(model, item{idx, data})
+		if i%3 == 2 {
+			assert.Equal(t, model[0].data, pop(q))
+			model = model[1:]
+		}
+		assert.Equal(t, len(model), q.Size())
+		for _, m := range model {
+			got, _ := q.Get(m.idx)
+			if !bytes.Equal(m.data, got) {
+				t.Fatalf("step %d: wrong data at index %d", i, m.idx)
+			}
+		}
+	}
+
+	for _, m := range model {
+		assert.Equal(t, m.data, pop(q))
+	}
+	assert.Equal(t, []int{1, 1, 1}, []int{q.head, q.tail, q.rightMargin})
 }
 
 func blob(b byte, length int) []byte {

@@ -41,12 +41,27 @@ func (cs *CacheShard) Len() int {
 }
 
 func NewCacheShard(conf *config.Config) *CacheShard {
-	return &CacheShard{
+	maxSize := conf.MaxShardSize()
+	initialSize := conf.InitialShardSize() * conf.MaxEntrySize
+	if maxSize > 0 && initialSize > maxSize {
+		initialSize = maxSize
+	}
+	cs := &CacheShard{
 		Buckets:          make(map[uint64]uint32),
-		Entries:          *circular_queue.NewByteStorageQueue(conf.InitialShardSize()*conf.MaxEntrySize, conf.HardMaxCacheSize, log.Default()),
+		Entries:          *circular_queue.NewByteStorageQueue(initialSize, maxSize, log.Default()),
 		Logger:           log.Default(),
 		EntryBuffer:      make([]byte, conf.MaxEntrySize+encoding.HeaderSizeInBytes),
 		OnRemoveCallback: extractOnRemoveCallBack(conf),
+	}
+	cs.Entries.OnRelocate = cs.relocate
+	return cs
+}
+
+// relocate updates the index of every key after the queue moved its entries.
+// It runs inside Enqueue, so the caller already holds cs.Lock for writing.
+func (cs *CacheShard) relocate(newPos func(int) int) {
+	for hash, index := range cs.Buckets {
+		cs.Buckets[hash] = uint32(newPos(int(index)))
 	}
 }
 

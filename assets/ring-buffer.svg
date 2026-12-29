@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" width="900" height="520" role="img" aria-labelledby="t d">
+<title id="t">How the ring buffer cache stores, wraps, evicts and grows</title>
+<desc id="d">Entries a and b are appended. a expires and is evicted, c wraps to the front, and when d does not fit the buffer doubles, keeping b before c and updating the index.</desc>
+<style>
+svg{--bg:#ffffff;--fg:#1f2328;--muted:#59636e;--line:#8c959f;--buf:#f6f8fa;--a:#ffd8a8;--b:#a5d8ff;--c:#b2f2bb;--d:#e5c8ff;--focus:#cf222e}
+@media (prefers-color-scheme:dark){svg{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#6e7681;--buf:#161b22;--a:#7a4a12;--b:#144d7a;--c:#1c5c33;--d:#553279;--focus:#ff7b72}}
+text{font-family:ui-monospace,Menlo,Consolas,monospace;fill:var(--fg);font-size:13px}
+.title{font-size:20px;font-weight:700}.cap{font-size:15px}.muted{fill:var(--muted);font-size:12px}.key{font-weight:700}.idx{font-size:16px}
+.bg{fill:var(--bg);stroke:var(--line)}.buf{fill:var(--buf);stroke:var(--line)}.zero{fill:var(--line)}
+.ka{fill:var(--a)}.kb{fill:var(--b)}.kc{fill:var(--c)}.kd{fill:var(--d)}
+.len{fill:var(--fg);opacity:.28}.hdr{fill:var(--fg);opacity:.11}.edge{fill:none;stroke:var(--fg)}
+.gap,.focus{fill:none;stroke-dasharray:5 4}.gap{stroke:var(--fg)}.focus{stroke:var(--focus);stroke-width:2.5}
+.panel{fill:none;stroke:var(--line)}.mark{fill:var(--fg)}.line{stroke:var(--fg);stroke-width:2}
+.loop{animation:loop 32s linear infinite}@keyframes loop{0%{opacity:0}1%,98%{opacity:1}100%{opacity:0}}
+@keyframes f1{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:1}25%{opacity:1}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f1{opacity:0;animation:f1 32s linear infinite}
+@keyframes f2{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:1}50%{opacity:1}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:1}75%{opacity:1}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:0}100%{opacity:0}}
+.f2{opacity:0;animation:f2 32s linear infinite}
+@keyframes f3{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:1}75%{opacity:1}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:0}100%{opacity:0}}
+.f3{opacity:0;animation:f3 32s linear infinite}
+@keyframes f4{0%{opacity:1}12.5%{opacity:1}14.5%{opacity:1}25%{opacity:1}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:1}50%{opacity:1}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:1}75%{opacity:1}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:0}100%{opacity:0}}
+.f4{opacity:0;animation:f4 32s linear infinite}
+@keyframes f5{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:1}75%{opacity:1}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f5{opacity:0;animation:f5 32s linear infinite}
+@keyframes f6{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:1}75%{opacity:1}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:1}100%{opacity:1}}
+.f6{opacity:1;animation:f6 32s linear infinite}
+@keyframes f7{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:1}100%{opacity:1}}
+.f7{opacity:1;animation:f7 32s linear infinite}
+@keyframes m8{0%{transform:translate(279px,-140px)}76%{transform:translate(279px,-140px)}80%{transform:translate(0px,0px)}100%{transform:translate(0px,0px)}}
+.m8{transform:translate(0px,0px);animation:m8 32s ease-in-out infinite}
+@keyframes f9{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:1}100%{opacity:1}}
+.f9{opacity:1;animation:f9 32s linear infinite}
+@keyframes m10{0%{transform:translate(-99px,-140px)}81%{transform:translate(-99px,-140px)}85%{transform:translate(0px,0px)}100%{transform:translate(0px,0px)}}
+.m10{transform:translate(0px,0px);animation:m10 32s ease-in-out infinite}
+@keyframes f11{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:1}100%{opacity:1}}
+.f11{opacity:1;animation:f11 32s linear infinite}
+@keyframes f12{0%{opacity:1}12.5%{opacity:1}14.5%{opacity:1}25%{opacity:1}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:1}50%{opacity:1}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:1}75%{opacity:1}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f12{opacity:0;animation:f12 32s linear infinite}
+@keyframes m13{0%{transform:translate(0px,0px)}12.5%{transform:translate(0px,0px)}14.5%{transform:translate(279px,0px)}25%{transform:translate(279px,0px)}27%{transform:translate(378px,0px)}37.5%{transform:translate(378px,0px)}39.5%{transform:translate(378px,0px)}50%{transform:translate(378px,0px)}52%{transform:translate(99px,0px)}62.5%{transform:translate(99px,0px)}64.5%{transform:translate(99px,0px)}75%{transform:translate(99px,0px)}77%{transform:translate(99px,0px)}87.5%{transform:translate(99px,0px)}89.5%{transform:translate(99px,0px)}100%{transform:translate(99px,0px)}}
+.m13{transform:translate(99px,0px);animation:m13 32s ease-in-out infinite}
+@keyframes m14{0%{transform:translate(0px,0px)}12.5%{transform:translate(0px,0px)}14.5%{transform:translate(0px,0px)}25%{transform:translate(0px,0px)}27%{transform:translate(0px,0px)}37.5%{transform:translate(0px,0px)}39.5%{transform:translate(279px,0px)}50%{transform:translate(279px,0px)}52%{transform:translate(279px,0px)}62.5%{transform:translate(279px,0px)}64.5%{transform:translate(279px,0px)}75%{transform:translate(279px,0px)}77%{transform:translate(279px,0px)}87.5%{transform:translate(279px,0px)}89.5%{transform:translate(279px,0px)}100%{transform:translate(279px,0px)}}
+.m14{transform:translate(279px,0px);animation:m14 32s ease-in-out infinite}
+@keyframes f15{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:1}75%{opacity:1}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f15{opacity:0;animation:f15 32s linear infinite}
+@keyframes f16{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:1}100%{opacity:1}}
+.f16{opacity:1;animation:f16 32s linear infinite}
+@keyframes m17{0%{transform:translate(198px,0px)}12.5%{transform:translate(198px,0px)}14.5%{transform:translate(198px,0px)}25%{transform:translate(198px,0px)}27%{transform:translate(198px,0px)}37.5%{transform:translate(198px,0px)}39.5%{transform:translate(198px,0px)}50%{transform:translate(198px,0px)}52%{transform:translate(198px,0px)}62.5%{transform:translate(198px,0px)}64.5%{transform:translate(198px,0px)}75%{transform:translate(198px,0px)}77%{transform:translate(198px,0px)}87.5%{transform:translate(198px,0px)}89.5%{transform:translate(357px,0px)}100%{transform:translate(357px,0px)}}
+.m17{transform:translate(357px,0px);animation:m17 32s ease-in-out infinite}
+@keyframes m18{0%{transform:translate(0px,0px)}12.5%{transform:translate(0px,0px)}14.5%{transform:translate(0px,0px)}25%{transform:translate(0px,0px)}27%{transform:translate(0px,0px)}37.5%{transform:translate(0px,0px)}39.5%{transform:translate(0px,0px)}50%{transform:translate(0px,0px)}52%{transform:translate(0px,0px)}62.5%{transform:translate(0px,0px)}64.5%{transform:translate(0px,0px)}75%{transform:translate(0px,0px)}77%{transform:translate(0px,0px)}87.5%{transform:translate(0px,0px)}89.5%{transform:translate(0px,0px)}100%{transform:translate(0px,0px)}}
+.m18{transform:translate(0px,0px);animation:m18 32s ease-in-out infinite}
+@keyframes f19{0%{opacity:1}12.5%{opacity:1}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f19{opacity:0;animation:f19 32s linear infinite}
+@keyframes f20{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:1}25%{opacity:1}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f20{opacity:0;animation:f20 32s linear infinite}
+@keyframes f21{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f21{opacity:0;animation:f21 32s linear infinite}
+@keyframes f22{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:1}50%{opacity:1}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f22{opacity:0;animation:f22 32s linear infinite}
+@keyframes f23{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f23{opacity:0;animation:f23 32s linear infinite}
+@keyframes f24{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:1}75%{opacity:1}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f24{opacity:0;animation:f24 32s linear infinite}
+@keyframes f25{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:1}87.5%{opacity:1}89.5%{opacity:0}100%{opacity:0}}
+.f25{opacity:0;animation:f25 32s linear infinite}
+@keyframes f26{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:1}100%{opacity:1}}
+.f26{opacity:1;animation:f26 32s linear infinite}
+@keyframes f27{0%{opacity:1}12.5%{opacity:1}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f27{opacity:0;animation:f27 32s linear infinite}
+@keyframes f28{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:1}25%{opacity:1}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f28{opacity:0;animation:f28 32s linear infinite}
+@keyframes f29{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:1}37.5%{opacity:1}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f29{opacity:0;animation:f29 32s linear infinite}
+@keyframes f30{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:1}50%{opacity:1}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f30{opacity:0;animation:f30 32s linear infinite}
+@keyframes f31{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:1}62.5%{opacity:1}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f31{opacity:0;animation:f31 32s linear infinite}
+@keyframes f32{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:1}75%{opacity:1}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:0}100%{opacity:0}}
+.f32{opacity:0;animation:f32 32s linear infinite}
+@keyframes f33{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:1}100%{opacity:1}}
+.f33{opacity:1;animation:f33 32s linear infinite}
+@keyframes before{0%,74.9%{opacity:0}75%,85%{opacity:1}86%,100%{opacity:0}}.before{opacity:0;animation:before 32s linear infinite}
+@keyframes after{0%,85%{opacity:0}86%,87.5%{opacity:1}89%,100%{opacity:0}}.after{opacity:0;animation:after 32s linear infinite}
+@keyframes f34{0%{opacity:0}12.5%{opacity:0}14.5%{opacity:0}25%{opacity:0}27%{opacity:0}37.5%{opacity:0}39.5%{opacity:0}50%{opacity:0}52%{opacity:0}62.5%{opacity:0}64.5%{opacity:0}75%{opacity:0}77%{opacity:0}87.5%{opacity:0}89.5%{opacity:1}100%{opacity:1}}
+.f34{opacity:1;animation:f34 32s linear infinite}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<rect x="0.5" y="0.5" width="899" height="519" rx="10" class="bg"/>
+<text x="30" y="40" class="title" text-anchor="start">Ring buffer cache: one shard</text>
+<g class="loop"><g class="f4"><rect x="30" y="150" width="420" height="44" rx="0" class="buf"/><rect x="30" y="150" width="3" height="44" rx="0" class="zero"/><text x="466" y="177" class="muted" text-anchor="start">buffer: 140 bytes</text><g class="f1"><rect x="33" y="150" width="279" height="44" rx="0" class="ka"/><rect x="33" y="150" width="12" height="44" rx="0" class="len"/><rect x="45" y="150" width="54" height="44" rx="0" class="hdr"/><rect x="33" y="150" width="279" height="44" rx="0" class="edge"/><text x="205.5" y="178" class="key" text-anchor="middle">a · 93 B</text></g><g class="f2"><rect x="312" y="150" width="99" height="44" rx="0" class="kb"/><rect x="312" y="150" width="12" height="44" rx="0" class="len"/><rect x="324" y="150" width="54" height="44" rx="0" class="hdr"/><rect x="312" y="150" width="99" height="44" rx="0" class="edge"/><text x="394.5" y="178" class="key" text-anchor="middle">b</text></g><g class="f3"><rect x="33" y="150" width="99" height="44" rx="0" class="kc"/><rect x="33" y="150" width="12" height="44" rx="0" class="len"/><rect x="45" y="150" width="54" height="44" rx="0" class="hdr"/><rect x="33" y="150" width="99" height="44" rx="0" class="edge"/><text x="115.5" y="178" class="key" text-anchor="middle">c</text></g></g>
+<g class="f5"><rect x="132" y="154" width="180" height="36" rx="0" class="gap"/><text x="222" y="177" class="t" text-anchor="middle">60 free, 36 kept</text></g>
+<g class="f6"><rect x="30" y="290" width="840" height="44" rx="0" class="buf"/><rect x="30" y="290" width="3" height="44" rx="0" class="zero"/><text x="870" y="274" class="muted" text-anchor="end">new buffer: 280 bytes</text></g>
+<g class="f7"><g class="m8"><rect x="33" y="290" width="99" height="44" rx="0" class="kb"/><rect x="33" y="290" width="12" height="44" rx="0" class="len"/><rect x="45" y="290" width="54" height="44" rx="0" class="hdr"/><rect x="33" y="290" width="99" height="44" rx="0" class="edge"/><text x="115.5" y="318" class="key" text-anchor="middle">b</text></g></g>
+<g class="f9"><g class="m10"><rect x="132" y="290" width="99" height="44" rx="0" class="kc"/><rect x="132" y="290" width="12" height="44" rx="0" class="len"/><rect x="144" y="290" width="54" height="44" rx="0" class="hdr"/><rect x="132" y="290" width="99" height="44" rx="0" class="edge"/><text x="214.5" y="318" class="key" text-anchor="middle">c</text></g></g>
+<g class="f11"><rect x="231" y="290" width="159" height="44" rx="0" class="kd"/><rect x="231" y="290" width="12" height="44" rx="0" class="len"/><rect x="243" y="290" width="54" height="44" rx="0" class="hdr"/><rect x="231" y="290" width="159" height="44" rx="0" class="edge"/><text x="343.5" y="318" class="key" text-anchor="middle">d · 53 B</text><rect x="31" y="287" width="103" height="50" rx="4" class="focus"/></g>
+<g class="f12"><g class="m13"><path d="M27 138 h12 l-6 9 z" class="mark"/><text x="33" y="134" class="t" text-anchor="middle">tail</text></g><g class="m14"><path d="M27 206 h12 l-6 -9 z" class="mark"/><text x="33" y="221" class="t" text-anchor="middle">head</text></g></g>
+<g class="f15"><path d="M411 196 v14" class="line"/><text x="411" y="224" class="muted" text-anchor="middle">rightMargin</text></g>
+<g class="f16"><g class="m17"><path d="M27 278 h12 l-6 9 z" class="mark"/><text x="33" y="274" class="t" text-anchor="middle">tail</text></g><g class="m18"><path d="M27 346 h12 l-6 -9 z" class="mark"/><text x="33" y="361" class="t" text-anchor="middle">head</text></g></g>
+<g class="f19"><text x="30" y="72" class="cap" text-anchor="start">Empty shard with a 140-byte buffer.</text><text x="30" y="94" class="cap" text-anchor="start">Offset 0 is reserved: in the index it means "not found".</text><text x="870" y="40" class="t" text-anchor="end">clock: 0 s</text></g>
+<g class="f20"><text x="30" y="72" class="cap" text-anchor="start">Set(a): the entry is appended at tail.</text><text x="30" y="94" class="cap" text-anchor="start">The index remembers that a starts at offset 1.</text><text x="870" y="40" class="t" text-anchor="end">clock: 0 s</text></g>
+<g class="f21"><text x="30" y="72" class="cap" text-anchor="start">Set(b): appended right after a.</text><text x="30" y="94" class="cap" text-anchor="start">head stays on the oldest entry.</text><text x="870" y="40" class="t" text-anchor="end">clock: 5 s</text></g>
+<g class="f22"><text x="30" y="72" class="cap" text-anchor="start">Set(c) first checks the oldest entry. a is older than the 10 s TTL,</text><text x="30" y="94" class="cap" text-anchor="start">so it is evicted and head moves to b.</text><text x="870" y="40" class="t" text-anchor="end">clock: 12 s</text></g>
+<g class="f23"><text x="30" y="72" class="cap" text-anchor="start">c needs 33 bytes but only 13 are left at the end,</text><text x="30" y="94" class="cap" text-anchor="start">so tail wraps around to offset 1.</text><text x="870" y="40" class="t" text-anchor="end">clock: 12 s</text></g>
+<g class="f24"><text x="30" y="72" class="cap" text-anchor="start">Set(d) needs 53 bytes. The gap has 60, but 36 are always kept free,</text><text x="30" y="94" class="cap" text-anchor="start">so a buffer twice the size is allocated.</text><text x="870" y="40" class="t" text-anchor="end">clock: 12 s</text></g>
+<g class="f25"><text x="30" y="72" class="cap" text-anchor="start">Older entries are copied first (b), then newer ones (c).</text><text x="30" y="94" class="cap" text-anchor="start">FIFO order is kept and the index is updated with the new offsets.</text><text x="870" y="40" class="t" text-anchor="end">clock: 12 s</text></g>
+<g class="f26"><text x="30" y="72" class="cap" text-anchor="start">d is appended at offset 67.</text><text x="30" y="94" class="cap" text-anchor="start">Get(b): hash the key, look up offset 1, read the bytes.</text><text x="870" y="40" class="t" text-anchor="end">clock: 12 s</text></g>
+<rect x="30" y="380" width="420" height="90" rx="8" class="panel"/><text x="46" y="405" class="muted" text-anchor="start">index: hash(key) → offset</text>
+<g class="f27"><text x="46" y="442" class="idx" text-anchor="start">empty</text></g>
+<g class="f28"><text x="46" y="442" class="idx" text-anchor="start">a → 1</text></g>
+<g class="f29"><text x="46" y="442" class="idx" text-anchor="start">a → 1    b → 94</text></g>
+<g class="f30"><text x="46" y="442" class="idx" text-anchor="start">b → 94</text></g>
+<g class="f31"><text x="46" y="442" class="idx" text-anchor="start">b → 94    c → 1</text></g>
+<g class="f32"><text x="46" y="442" class="idx" text-anchor="start">b → 94    c → 1</text></g>
+<g class="f33"><text x="46" y="442" class="idx" text-anchor="start">b → 1    c → 34    d → 67</text></g>
+<g class="before"><text x="46" y="442" class="idx" text-anchor="start">b → 94    c → 1</text></g>
+<g class="after"><text x="46" y="442" class="idx" text-anchor="start">b → 1    c → 34</text></g>
+<g class="f34"><rect x="42" y="424" width="70" height="26" rx="4" class="focus"/></g>
+<rect x="480" y="380" width="390" height="90" rx="8" class="panel"/><text x="496" y="405" class="muted" text-anchor="start">one entry (not to scale)</text>
+<rect x="496" y="420" width="58" height="32" rx="0" class="buf"/><rect x="496" y="420" width="58" height="32" rx="0" class="len"/><rect x="496" y="420" width="58" height="32" rx="0" class="edge"/><text x="525" y="441" class="t" text-anchor="middle">len 4</text>
+<rect x="554" y="420" width="62" height="32" rx="0" class="buf"/><rect x="554" y="420" width="62" height="32" rx="0" class="hdr"/><rect x="554" y="420" width="62" height="32" rx="0" class="edge"/><text x="585" y="441" class="t" text-anchor="middle">time 8</text>
+<rect x="616" y="420" width="62" height="32" rx="0" class="buf"/><rect x="616" y="420" width="62" height="32" rx="0" class="hdr"/><rect x="616" y="420" width="62" height="32" rx="0" class="edge"/><text x="647" y="441" class="t" text-anchor="middle">hash 8</text>
+<rect x="678" y="420" width="62" height="32" rx="0" class="buf"/><rect x="678" y="420" width="62" height="32" rx="0" class="hdr"/><rect x="678" y="420" width="62" height="32" rx="0" class="edge"/><text x="709" y="441" class="t" text-anchor="middle">klen 2</text>
+<rect x="740" y="420" width="46" height="32" rx="0" class="buf"/><rect x="740" y="420" width="46" height="32" rx="0" class="ka"/><rect x="740" y="420" width="46" height="32" rx="0" class="edge"/><text x="763" y="441" class="t" text-anchor="middle">key</text>
+<rect x="786" y="420" width="68" height="32" rx="0" class="buf"/><rect x="786" y="420" width="68" height="32" rx="0" class="ka"/><rect x="786" y="420" width="68" height="32" rx="0" class="edge"/><text x="820" y="441" class="t" text-anchor="middle">value</text>
+<text x="450" y="500" class="muted" text-anchor="middle">At the size limit, the shard evicts from head and retries instead of growing.</text></g>
+</svg>

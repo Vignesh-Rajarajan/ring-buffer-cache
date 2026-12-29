@@ -1,6 +1,9 @@
 package encoding
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"math"
+)
 
 const (
 	timestampSizeInBytes = 8
@@ -8,6 +11,8 @@ const (
 	keySizeInBytes       = 2
 	// HeaderSizeInBytes is the size of the header in bytes
 	HeaderSizeInBytes = timestampSizeInBytes + hashSizeInBytes + keySizeInBytes
+	// MaxKeyLen is the longest key whose length fits in the 2 byte header field
+	MaxKeyLen = math.MaxUint16
 )
 
 func WrapEntry(timestamp int64, hash uint64, key string, value []byte, buffer *[]byte) []byte {
@@ -28,15 +33,16 @@ func WrapEntry(timestamp int64, hash uint64, key string, value []byte, buffer *[
 }
 
 func ReadEntry(data []byte) []byte {
-	keyLen := binary.BigEndian.Uint16(data[hashSizeInBytes+timestampSizeInBytes:])
-	dst := make([]byte, len(data)-int(HeaderSizeInBytes+keyLen))
+	// int, because header plus key length can overflow a uint16
+	keyLen := int(binary.BigEndian.Uint16(data[hashSizeInBytes+timestampSizeInBytes:]))
+	dst := make([]byte, len(data)-HeaderSizeInBytes-keyLen)
 	copy(dst, data[HeaderSizeInBytes+keyLen:])
 	return dst
 
 }
 
 func ReadKey(data []byte) string {
-	keyLen := binary.BigEndian.Uint16(data[hashSizeInBytes+timestampSizeInBytes:])
+	keyLen := int(binary.BigEndian.Uint16(data[hashSizeInBytes+timestampSizeInBytes:]))
 	dst := make([]byte, keyLen)
 	copy(dst, data[HeaderSizeInBytes:HeaderSizeInBytes+keyLen])
 	return string(dst)
