@@ -39,5 +39,5 @@ func (c *Config) InitialShardSize() int {
 }
 
 func (c *Config) MaxShardSize() int {
-	return (c.HardMaxCacheSize / c.Shards) * 1024 * 1024
+	return c.HardMaxCacheSize * 1024 * 1024 / c.Shards
 }

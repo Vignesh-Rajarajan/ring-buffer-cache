@@ -57,16 +57,26 @@ func newCache(conf *config.Config, clock clock, hash func([]byte) uint64) (*Cach
 }
 
 func (c *Cache) Set(key string, value []byte) error {
+	if len(key) > encoding.MaxKeyLen {
+		return fmt.Errorf("unable to add entry to cache: key is %d bytes, the limit is %d", len(key), encoding.MaxKeyLen)
+	}
 	hashedKey := c.hash([]byte(key))
 	cacheShard := c.getShard(hashedKey)
 	cacheShard.Lock.Lock()
 	defer cacheShard.Lock.Unlock()
 
 	currTime := c.clock.epoch()
+	entry := encoding.WrapEntry(currTime, hashedKey, key, value, &cacheShard.EntryBuffer)
+
+	// reject before touching anything, otherwise the whole shard gets evicted for nothing
+	if !cacheShard.Entries.Fits(len(entry)) {
+		return fmt.Errorf("unable to add entry to cache: %d bytes exceeds the shard size limit", len(entry))
+	}
 
 	if prevIndex := cacheShard.Buckets[hashedKey]; prevIndex != 0 {
 		if prevEntry, err := cacheShard.Entries.Get(int(prevIndex)); err == nil {
 			encoding.ResetKeyFromEntry(prevEntry)
+			delete(cacheShard.Buckets, hashedKey)
 		}
 	}
 
@@ -74,7 +84,6 @@ func (c *Cache) Set(key string, value []byte) error {
 		c.onEvict(frontEntry, uint64(currTime), cacheShard.RemoveOldestEntry)
 	}
 
-	entry := encoding.WrapEntry(currTime, hashedKey, key, value, &cacheShard.EntryBuffer)
 	for {
 		if index, err := cacheShard.Entries.Enqueue(entry); err == nil {
 			cacheShard.Buckets[hashedKey] = uint32(index)
@@ -105,28 +114,43 @@ func (c *Cache) Get(key string) ([]byte, error) {
 	return encoding.ReadEntry(entry), nil
 }
 
+// Keys returns a channel of the entries in the cache, closed once all are sent.
+// Each shard is copied at its own moment, so writes made while reading may or
+// may not show up. Reading only part of the channel leaves its goroutines blocked.
 func (c *Cache) Keys() KeyIterator {
 	ch := make(chan EntryInfo, 1024)
 	wg := sync.WaitGroup{}
 	wg.Add(len(c.shards))
 	for _, cacheShard := range c.shards {
-		go func(shard *shard.CacheShard) {
+		go func(cs *shard.CacheShard) {
 			defer wg.Done()
-			shard.Lock.RLock()
-			defer shard.Lock.RUnlock()
-			for _, index := range shard.Buckets {
-				if entry, err := shard.Entries.Get(int(index)); err == nil {
-					ch <- EntryInfo{
-						Key:       encoding.ReadKey(entry),
-						Hash:      encoding.ReadHash(entry),
-						Timestamp: uint64(encoding.ReadTimestamp(entry)),
-					}
-				}
+			// send outside the lock, so a slow or absent reader never blocks writes
+			for _, info := range snapshot(cs) {
+				ch <- info
 			}
-
 		}(cacheShard)
 	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
 	return ch
+}
+
+func snapshot(cs *shard.CacheShard) []EntryInfo {
+	cs.Lock.RLock()
+	defer cs.Lock.RUnlock()
+	infos := make([]EntryInfo, 0, cs.Len())
+	for _, index := range cs.Buckets {
+		if entry, err := cs.Entries.Get(int(index)); err == nil {
+			infos = append(infos, EntryInfo{
+				Key:       encoding.ReadKey(entry),
+				Hash:      encoding.ReadHash(entry),
+				Timestamp: uint64(encoding.ReadTimestamp(entry)),
+			})
+		}
+	}
+	return infos
 }
 
 func (c *Cache) getShard(hashedKey uint64) *shard.CacheShard {

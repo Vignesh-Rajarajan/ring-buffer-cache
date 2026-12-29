@@ -28,6 +28,10 @@ type ByteStorageQueue struct {
 	headerBuff  []byte
 	mutex       sync.RWMutex
 	maxCapacity int
+	// OnRelocate is called when growing moves entries. newPos maps the old index of
+	// any live entry to its new one. It runs while the queue is locked, so it must
+	// not call back into the queue.
+	OnRelocate func(newPos func(oldPos int) int)
 }
 
 func NewByteStorageQueue(capacity, maxCapacity int, logger *log.Logger) *ByteStorageQueue {
@@ -60,7 +64,8 @@ func (q *ByteStorageQueue) Enqueue(data []byte) (int, error) {
 	if q.availableSpaceAfterTail() < dataLen+headerEntrySize {
 		if q.availableSpaceBeforeHead() >= dataLen+headerEntrySize {
 			q.tail = leftMarginIdx
-		} else if q.capacity+headerEntrySize+dataLen >= q.maxCapacity && q.maxCapacity > 0 {
+		} else if q.maxCapacity > 0 && (q.capacity >= q.maxCapacity || q.tailAfterGrowth()+headerEntrySize+dataLen > q.maxCapacity) {
+			// growing compacts the entries, so the new one has to fit after them
 			return -1, fmt.Errorf("queue is full, max limit of %d reached", q.maxCapacity)
 		} else {
 			q.allocateAdditionalSpace(dataLen + headerEntrySize)
@@ -69,6 +74,11 @@ func (q *ByteStorageQueue) Enqueue(data []byte) (int, error) {
 	idx := q.tail
 	q.push(data, dataLen)
 	return idx, nil
+}
+
+// Fits reports whether an entry of dataLen bytes can be stored in an empty queue
+func (q *ByteStorageQueue) Fits(dataLen int) bool {
+	return q.maxCapacity <= 0 || leftMarginIdx+headerEntrySize+dataLen <= q.maxCapacity
 }
 
 func (q *ByteStorageQueue) push(data []byte, dataLen int) {
@@ -115,6 +125,8 @@ func (q *ByteStorageQueue) Peek() ([]byte, error) {
 	return data, nil
 }
 
+// Get returns the entry at idx. An index is valid until its entry is dequeued,
+// but growing can move it, which OnRelocate reports.
 func (q *ByteStorageQueue) Get(idx int) ([]byte, error) {
 	q.mutex.RLock()
 	defer q.mutex.RUnlock()
@@ -151,23 +163,41 @@ func (q *ByteStorageQueue) allocateAdditionalSpace(minLen int) {
 	}
 	oldBuff := q.storage
 	q.storage = make([]byte, q.capacity)
-
-	if leftMarginIdx != q.rightMargin {
-		copy(q.storage, oldBuff[:q.rightMargin])
-		if q.tail < q.head {
-			buffLen := q.head - q.tail - headerEntrySize
-			q.push(make([]byte, buffLen), buffLen)
-			q.head = leftMarginIdx
-			q.tail = q.rightMargin
-		}
+	if q.count == 0 {
+		return
+	}
+	if q.tail > q.head {
+		copy(q.storage, oldBuff[:q.rightMargin]) // contiguous: indices stay valid
+		return
 	}
 
-	//q.logger.Printf("Allocated additional space %d in %v", len(q.storage), time.Since(start))
+	// wrapped: older entries (head..rightMargin) go first, newer ones (1..tail) follow
+	oldHead := q.head
+	split := leftMarginIdx + copy(q.storage[leftMarginIdx:], oldBuff[oldHead:q.rightMargin])
+	newTail := split + copy(q.storage[split:], oldBuff[leftMarginIdx:q.tail])
+	q.head, q.tail, q.rightMargin = leftMarginIdx, newTail, newTail
+
+	if q.OnRelocate != nil {
+		q.OnRelocate(func(oldPos int) int {
+			if oldPos >= oldHead {
+				return oldPos - oldHead + leftMarginIdx
+			}
+			return oldPos - leftMarginIdx + split
+		})
+	}
 }
 
-// This method calculates the available space in the circular_queue after the current tail position
-// If q.tail = 3, q.head = 5, and q.capacity = 10, the function will return 5 - 3 = 2, because there are 2 free spaces after the tail index.
-// If q.tail = 7, q.head = 2, and q.capacity = 10, the function will return 10 - 7 = 3, because there are 3 free spaces from the tail index to the end of the queue.
+// tailAfterGrowth is the index the next entry gets if the storage grows now
+func (q *ByteStorageQueue) tailAfterGrowth() int {
+	if q.tail < q.head {
+		return q.rightMargin - q.head + q.tail
+	}
+	return q.tail
+}
+
+// availableSpaceAfterTail is the space an entry can use at the current tail.
+// Once wrapped (tail < head) that is the gap up to head, minus minimumCapacity bytes
+// which are always kept free so that a wrapped queue never has tail == head.
 func (q *ByteStorageQueue) availableSpaceAfterTail() int {
 	//If the tail position is greater than the head position, it means the used portion is contiguous
 	if q.tail >= q.head {
@@ -178,20 +208,9 @@ func (q *ByteStorageQueue) availableSpaceAfterTail() int {
 	return q.head - q.tail - minimumCapacity
 }
 
-// tells you how much space is available to write before the current head position, either contiguously or wrapping around,
-// while maintaining a certain leftMarginIdx.
+// availableSpaceBeforeHead is the space an entry can use by wrapping to the front,
+// again keeping minimumCapacity bytes free before head.
 func (q *ByteStorageQueue) availableSpaceBeforeHead() int {
-	/**
-	Head: 2, Tail: 8, q.leftMarginIdx = 1
-	q.tail >= q.head is true (8 >= 2)
-	Available space before head = q.capacity - q.leftMarginIdx = 10 - 1 = 9 (positions 2, 3, 4, 5, 6, 7, 8, 9, and 0)
-	Case 2: Tail is less than head (Used portion is contiguous)
-
-	Head: 6, Tail: 3
-	q.tail >= q.head is false (3 < 6)
-	Available space before head = q.head - q.tail = 6 - 3 = 3 (positions 3, 4, and 5)
-	*/
-
 	if q.tail >= q.head {
 		return q.head - leftMarginIdx - minimumCapacity
 	}
